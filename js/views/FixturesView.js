@@ -461,7 +461,7 @@ export default {
       </article>
 
       <section v-for="[date, fx] in displayedGroups" :key="date" :id="'fx-day-' + date" class="fx-day">
-        <div class="fx-day-head" role="button" tabindex="0" :aria-expanded="isOpen(date)"
+        <div class="fx-day-head" tabindex="0" :aria-expanded="isOpen(date)"
              @click="toggleDay(date)" @keydown.enter.prevent="toggleDay(date)" @keydown.space.prevent="toggleDay(date)">
           <span class="fx-chevron">{{ isOpen(date) ? '▾' : '▸' }}</span>
           <h4>{{ dayLabel(date) }}</h4>

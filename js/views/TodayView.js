@@ -1,34 +1,126 @@
-import { ref, computed, onMounted } from "vue";
-import { listUpcomingFixtures } from "../api/fixtures.js";
+import { ref, computed, watch, onMounted } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { store } from "../store.js";
+import { listFixtures } from "../api/fixtures.js";
+import { listMatchHighlights } from "../api/matchHighlights.js";
+import { playerDisplayName } from "../lib/format.js";
 import { useLoader } from "../lib/useLoader.js";
 
+// Local date as YYYY-MM-DD (toISOString is UTC, which is a day out just after
+// midnight in British Summer Time).
 function todayStr() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-// Quick match-day landing page: today's fixture(s), or the next matchday if
-// nothing's on today, with one tap into Live scoring. The full Fixtures list
-// stays for browsing/editing the whole season - this is just "what's on now".
+function shortDate(iso) {
+  if (!iso) return "";
+  return new Date(iso + "T12:00:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+}
+function longDate(iso) {
+  if (!iso) return "";
+  return new Date(iso + "T12:00:00").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+}
+
+// Match-day landing page: today's fixture(s), or the next matchday if nothing's
+// on today, with one tap into Live scoring. The ‹ › arrows step through the
+// season's other matchdays (e.g. back to last week to fix a stat or re-share
+// a report). The chosen day is kept in ?d= so coming back from Live scoring
+// or the team sheet lands on the same day.
 export default {
   name: "TodayView",
   setup() {
+    const route = useRoute();
+    const router = useRouter();
     const fixtures = ref([]);
+    const highlights = ref([]);
+    const today = todayStr();
 
     const { error: loadError, loading, run: load } = useLoader(async () => {
-      fixtures.value = await listUpcomingFixtures(20);
+      fixtures.value = await listFixtures({ seasonId: store.currentSeasonId });
     });
 
-    const targetDate = computed(() => fixtures.value[0]?.match_date || null);
-    const isToday = computed(() => targetDate.value === todayStr());
+    const dates = computed(() => [...new Set(fixtures.value.map((f) => f.match_date))].sort());
+    // Default = today or the next matchday; after the season's last game, the last one.
+    const defaultDate = computed(() => dates.value.find((d) => d >= today) || dates.value[dates.value.length - 1] || null);
+    const targetDate = computed(() => {
+      const q = route.query.d;
+      return q && dates.value.includes(q) ? q : defaultDate.value;
+    });
+    const index = computed(() => dates.value.indexOf(targetDate.value));
+    const prevDate = computed(() => (index.value > 0 ? dates.value[index.value - 1] : null));
+    const nextDate = computed(() => (index.value >= 0 && index.value < dates.value.length - 1 ? dates.value[index.value + 1] : null));
+    const isDefault = computed(() => targetDate.value === defaultDate.value);
     const shown = computed(() => fixtures.value.filter((f) => f.match_date === targetDate.value));
 
+    const heading = computed(() => {
+      const plural = shown.value.length > 1 ? "es" : "";
+      const d = targetDate.value;
+      if (!d) return "Next match";
+      if (d === today) return `Today's match${plural}`;
+      if (d > today) return isDefault.value ? `Next match${plural}` : `Upcoming match${plural}`;
+      return dates.value.filter((x) => x < today).pop() === d ? `Last match${plural}` : `Past match${plural}`;
+    });
+
+    function goTo(date) {
+      const query = { ...route.query };
+      if (!date || date === defaultDate.value) delete query.d;
+      else query.d = date;
+      router.replace({ query });
+    }
+
+    // Scorers / assists / POTM for whichever day is showing. Nice-to-have, so
+    // a failure here shouldn't hide the fixtures themselves.
+    async function loadHighlights() {
+      const ids = shown.value.filter((f) => f.status === "played").map((f) => f.id);
+      try {
+        highlights.value = await listMatchHighlights(ids);
+      } catch (e) {
+        console.error("listMatchHighlights failed:", e);
+        highlights.value = [];
+      }
+    }
+    watch(() => shown.value.map((f) => f.id).join(","), loadHighlights);
+
+    // Compact "who did what" for one fixture, same wording as the shared
+    // match report: "Arlo H x2, og/unknown".
+    function withCount(name, n) {
+      return name + (n > 1 ? ` x${n}` : "");
+    }
+    function summaryFor(f) {
+      const rows = highlights.value.filter((h) => h.fixture_id === f.id);
+      const name = (h) => playerDisplayName(h.players);
+      const scorers = rows.filter((h) => h.goals > 0).map((h) => withCount(name(h), h.goals));
+      const logged = rows.reduce((sum, h) => sum + (h.goals || 0), 0);
+      const unaccounted = (f.our_score ?? 0) - logged;
+      if (unaccounted > 0) scorers.push(withCount("og/unknown", unaccounted));
+      const assists = rows.filter((h) => h.assists > 0).map((h) => withCount(name(h), h.assists));
+      const potm = rows.find((h) => h.potm);
+      return { scorers, assists, potm: potm ? name(potm) : null };
+    }
+
+    watch(() => store.currentSeasonId, load);
     onMounted(load);
-    return { loading, loadError, load, targetDate, isToday, shown };
+    return {
+      loading, loadError, load, targetDate, shown, summaryFor, heading,
+      prevDate, nextDate, isDefault, goTo, shortDate, longDate,
+    };
   },
   template: `
     <main class="container">
-      <h2 style="margin-bottom:0;">{{ isToday ? "Today's match" : "Next match" }}{{ shown.length > 1 ? 'es' : '' }}</h2>
-      <p v-if="targetDate" style="opacity:0.7; margin-top:0.15rem;">{{ targetDate }}</p>
+      <nav class="today-nav" aria-label="Matchdays">
+        <button type="button" class="outline secondary" :disabled="!prevDate" @click="goTo(prevDate)" :aria-label="'Previous matchday ' + shortDate(prevDate)">
+          &lsaquo;<span class="today-nav-date">{{ prevDate ? ' ' + shortDate(prevDate) : '' }}</span>
+        </button>
+        <div class="today-nav-title">
+          <h2>{{ heading }}</h2>
+          <small v-if="targetDate">{{ longDate(targetDate) }}</small>
+        </div>
+        <button type="button" class="outline secondary" :disabled="!nextDate" @click="goTo(nextDate)" :aria-label="'Next matchday ' + shortDate(nextDate)">
+          <span class="today-nav-date">{{ nextDate ? shortDate(nextDate) + ' ' : '' }}</span>&rsaquo;
+        </button>
+      </nav>
+      <p v-if="!isDefault && targetDate" class="today-back"><a href="#" @click.prevent="goTo(null)">Back to next match</a></p>
       <p v-if="loadError" class="tag warn">{{ loadError }} <a href="#" @click.prevent="load">Retry</a></p>
 
       <article v-for="f in shown" :key="f.id" :class="{ pitch: f.status === 'played' }">
@@ -38,6 +130,11 @@ export default {
           <span class="tag">{{ f.status }}</span>
         </header>
         <p v-if="f.status === 'played'" class="scoreline">{{ f.our_score ?? 0 }}<span class="vs">&ndash;</span>{{ f.their_score ?? 0 }}</p>
+        <div v-if="f.status === 'played'" class="today-highlights">
+          <div v-if="summaryFor(f).scorers.length">&#9917; {{ summaryFor(f).scorers.join(', ') }}</div>
+          <div v-if="summaryFor(f).assists.length">&#127939; {{ summaryFor(f).assists.join(', ') }}</div>
+          <div v-if="summaryFor(f).potm">&#11088; {{ summaryFor(f).potm }}</div>
+        </div>
         <p style="font-size:0.9rem; opacity:0.8;">
           <span v-if="f.kickoff">{{ f.kickoff }} &middot; </span>{{ f.venue }}
         </p>
@@ -49,7 +146,7 @@ export default {
         </div>
       </article>
 
-      <p v-if="!loading && !shown.length">No upcoming fixtures scheduled.</p>
+      <p v-if="!loading && !shown.length">No fixtures scheduled this season.</p>
       <p v-if="loading" aria-busy="true">Loading...</p>
     </main>
   `,

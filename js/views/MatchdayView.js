@@ -119,7 +119,7 @@ export default {
   },
   template: `
     <main class="container">
-      <h2>Matchday: {{ date }}</h2>
+      <h2>Pick teams: {{ date }}</h2>
       <p v-if="loadError" class="tag warn">{{ loadError }} <a href="#" @click.prevent="load">Retry</a></p>
       <p style="font-size:0.85rem; opacity:0.7;">
         Changes save automatically. <span v-if="saving">Saving...</span>
