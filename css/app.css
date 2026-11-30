@@ -172,6 +172,14 @@ body {
 /* Today tab: one compact line each for scorers / assists / POTM under the score. */
 .today-highlights { font-size: 0.85rem; line-height: 1.45; margin: -0.1rem 0 0.5rem; color: var(--ink-soft); }
 
+/* Matchday tab: each game's picked squad, two columns to keep cards short. */
+.today-squad { margin: 0.25rem 0 0.5rem; }
+.today-squad summary { font-size: 0.9rem; font-weight: 600; margin-bottom: 0.25rem; }
+.today-squad .player-list { columns: 2; column-gap: 1.5rem; font-size: 0.9rem; margin-top: 0.2rem; }
+.today-squad .player-list li { break-inside: avoid; margin-bottom: 0.1rem; }
+.today-squad-empty { font-size: 0.85rem; opacity: 0.6; margin: 0.25rem 0 0.5rem; }
+.today-key { font-size: 0.75rem; opacity: 0.6; text-align: center; }
+
 /* Quiet marker for a player who's also in another team's squad that day. */
 .also-playing { font-size: 0.6em; vertical-align: super; opacity: 0.55; margin-left: 0.15rem; }
 .live-player-btn.active .num { background: #fff; color: var(--club-orange-dark); }

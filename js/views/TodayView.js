@@ -2,8 +2,7 @@ import { ref, computed, watch, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { store } from "../store.js";
 import { listFixtures } from "../api/fixtures.js";
-import { listMatchHighlights } from "../api/matchHighlights.js";
-import { playerDisplayName } from "../lib/format.js";
+import { listDaySquads } from "../api/daySquads.js";
 import { useLoader } from "../lib/useLoader.js";
 
 // Local date as YYYY-MM-DD (toISOString is UTC, which is a day out just after
@@ -33,7 +32,7 @@ export default {
     const route = useRoute();
     const router = useRouter();
     const fixtures = ref([]);
-    const highlights = ref([]);
+    const squads = ref({}); // fixture_id -> [{ id, name, goals, assists, potm }]
     const today = todayStr();
 
     const { error: loadError, loading, run: load } = useLoader(async () => {
@@ -69,18 +68,30 @@ export default {
       router.replace({ query });
     }
 
-    // Scorers / assists / POTM for whichever day is showing. Nice-to-have, so
-    // a failure here shouldn't hide the fixtures themselves.
-    async function loadHighlights() {
-      const ids = shown.value.filter((f) => f.status === "played").map((f) => f.id);
+    // Squads (plus scorers / assists / POTM) for whichever day is showing.
+    // Nice-to-have, so a failure here shouldn't hide the fixtures themselves.
+    async function loadSquads() {
       try {
-        highlights.value = await listMatchHighlights(ids);
+        squads.value = await listDaySquads(shown.value.map((f) => f.id));
       } catch (e) {
-        console.error("listMatchHighlights failed:", e);
-        highlights.value = [];
+        console.error("listDaySquads failed:", e);
+        squads.value = {};
       }
     }
-    watch(() => shown.value.map((f) => f.id).join(","), loadHighlights);
+    watch(() => shown.value.map((f) => f.id).join(","), loadSquads);
+
+    function squadFor(f) {
+      return squads.value[f.id] || [];
+    }
+    // Players picked for more than one of the day's games - same faint 🔁 as the day sheet.
+    const doubled = computed(() => {
+      const count = {};
+      for (const list of Object.values(squads.value)) for (const p of list) count[p.id] = (count[p.id] || 0) + 1;
+      return new Set(Object.keys(count).filter((id) => count[id] > 1));
+    });
+    function isDoubled(pid) {
+      return doubled.value.has(pid);
+    }
 
     // Compact "who did what" for one fixture, same wording as the shared
     // match report: "Arlo H x2, og/unknown".
@@ -88,21 +99,20 @@ export default {
       return name + (n > 1 ? ` x${n}` : "");
     }
     function summaryFor(f) {
-      const rows = highlights.value.filter((h) => h.fixture_id === f.id);
-      const name = (h) => playerDisplayName(h.players);
-      const scorers = rows.filter((h) => h.goals > 0).map((h) => withCount(name(h), h.goals));
-      const logged = rows.reduce((sum, h) => sum + (h.goals || 0), 0);
+      const rows = squadFor(f);
+      const scorers = rows.filter((p) => p.goals > 0).map((p) => withCount(p.name, p.goals));
+      const logged = rows.reduce((sum, p) => sum + p.goals, 0);
       const unaccounted = (f.our_score ?? 0) - logged;
       if (unaccounted > 0) scorers.push(withCount("og/unknown", unaccounted));
-      const assists = rows.filter((h) => h.assists > 0).map((h) => withCount(name(h), h.assists));
-      const potm = rows.find((h) => h.potm);
-      return { scorers, assists, potm: potm ? name(potm) : null };
+      const assists = rows.filter((p) => p.assists > 0).map((p) => withCount(p.name, p.assists));
+      const potm = rows.find((p) => p.potm);
+      return { scorers, assists, potm: potm ? potm.name : null };
     }
 
     watch(() => store.currentSeasonId, load);
     onMounted(load);
     return {
-      loading, loadError, load, targetDate, shown, summaryFor, heading,
+      loading, loadError, load, targetDate, shown, summaryFor, heading, squadFor, isDoubled, doubled,
       prevDate, nextDate, isDefault, goTo, shortDate, longDate,
     };
   },
@@ -120,7 +130,10 @@ export default {
           <span class="today-nav-date">{{ nextDate ? shortDate(nextDate) + ' ' : '' }}</span>&rsaquo;
         </button>
       </nav>
-      <p v-if="!isDefault && targetDate" class="today-back"><a href="#" @click.prevent="goTo(null)">Back to next match</a></p>
+      <p v-if="targetDate" class="today-back">
+        <router-link :to="'/team-sheet-day/' + targetDate">Day sheet</router-link>
+        <template v-if="!isDefault"> &middot; <a href="#" @click.prevent="goTo(null)">Back to next match</a></template>
+      </p>
       <p v-if="loadError" class="tag warn">{{ loadError }} <a href="#" @click.prevent="load">Retry</a></p>
 
       <article v-for="f in shown" :key="f.id" :class="{ pitch: f.status === 'played' }">
@@ -135,6 +148,13 @@ export default {
           <div v-if="summaryFor(f).assists.length">&#127939; {{ summaryFor(f).assists.join(', ') }}</div>
           <div v-if="summaryFor(f).potm">&#11088; {{ summaryFor(f).potm }}</div>
         </div>
+        <details v-if="squadFor(f).length" class="today-squad" :open="f.status !== 'played'">
+          <summary>Team ({{ squadFor(f).length }})</summary>
+          <ul class="player-list">
+            <li v-for="p in squadFor(f)" :key="p.id">{{ p.name }}<span v-if="isDoubled(p.id)" class="also-playing" title="Also playing in another game">&#128257;</span></li>
+          </ul>
+        </details>
+        <p v-else-if="f.status !== 'played'" class="today-squad-empty">No team picked yet.</p>
         <p style="font-size:0.9rem; opacity:0.8;">
           <span v-if="f.kickoff">{{ f.kickoff }} &middot; </span>{{ f.venue }}
         </p>
@@ -146,6 +166,7 @@ export default {
         </div>
       </article>
 
+      <p v-if="doubled.size" class="today-key">&#128257; = playing in more than one game</p>
       <p v-if="!loading && !shown.length">No fixtures scheduled this season.</p>
       <p v-if="loading" aria-busy="true">Loading...</p>
     </main>
