@@ -6,6 +6,7 @@ import { parseDelimited, normalizeDate, normalizeTime, normalizeHomeAway } from 
 import { coachDisplayName } from "../lib/format.js";
 import { useLoader } from "../lib/useLoader.js";
 import { strengthLabel } from "../lib/teamStrength.js";
+import { homeOpponents, oppositionMessage, missingStrength } from "../lib/oppositionMessage.js";
 import FixtureEditor from "../components/FixtureEditor.js";
 
 const BLANK = { match_date: "", kickoff: "", team_name: "", opponent: "", home_away: "home", venue: "", competition: "", format: "", status: "scheduled", our_score: null, their_score: null, coach_ids: [], team_strength: "" };
@@ -351,8 +352,33 @@ export default {
       }
     }
 
+    // "Copy for <opponent>" - match details for the opposition coach, ready
+    // to paste into WhatsApp. copiedKey flashes "Copied" on the button used.
+    const copiedKey = ref("");
+    const copyError = ref("");
+    async function copyForOpponent(date, opponent, games) {
+      copyError.value = "";
+      const key = date + "|" + opponent;
+      try {
+        await navigator.clipboard.writeText(oppositionMessage(games));
+        copiedKey.value = key;
+        const missing = missingStrength(games);
+        if (missing) {
+          const one = missing === 1;
+          copyError.value = `Heads up: ${one ? "1 game" : missing + " games"} against ${opponent} ${one ? "has" : "have"} no strength set - Edit day to add it, then copy again.`;
+        }
+        setTimeout(() => { if (copiedKey.value === key) copiedKey.value = ""; }, 2500);
+      } catch {
+        copyError.value = "Couldn't copy - your browser blocked clipboard access.";
+      }
+    }
+    function copyLabel(date, opponent) {
+      return copiedKey.value === date + "|" + opponent ? "✓ Copied" : "📋 " + opponent;
+    }
+
     onMounted(load);
     return {
+      homeOpponents, copyForOpponent, copyLabel, copyError,
       fixtures, allCoaches, coachDisplayName, loadError, load, grouped, displayedGroups, showPast, pastGroups, pastFixtureCount,
       showForm, draft, error, isAdmin, strengthLabel,
       startAdd, save, remove,
@@ -489,7 +515,14 @@ export default {
             </div>
           </form>
 
-          <div v-else class="matchday-columns">
+          <div v-else>
+          <div v-if="homeOpponents(fx).length" class="fx-opp-copy">
+            <span>Match details for:</span>
+            <button v-for="[opp, games] in homeOpponents(fx)" :key="opp" type="button" class="outline"
+                    @click="copyForOpponent(date, opp, games)">{{ copyLabel(date, opp) }}</button>
+            <small v-if="copyError" style="color:#b91c1c;">{{ copyError }}</small>
+          </div>
+          <div class="matchday-columns">
           <article v-for="f in fx" :key="f.id" :class="{ pitch: f.status === 'played' }">
               <header>
                 <strong>{{ f.team_name || 'Team' }}</strong> vs {{ f.opponent }}
@@ -510,6 +543,7 @@ export default {
                 <button v-if="isAdmin()" class="secondary outline" style="width:auto;" @click="remove(f)">Delete</button>
               </footer>
           </article>
+          </div>
           </div>
         </div>
       </section>
